@@ -1,0 +1,6 @@
+/target
+.DS_Store
+apps/g3-gui/node_modules
+apps/g3-gui/dist
+apps/g3-gui/src-tauri/target
+apps/g3-gui/src-tauri/gen

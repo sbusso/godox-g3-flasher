@@ -1,0 +1,16 @@
+[package]
+name = "g3-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal CLI for probing Godox G3 V2.0 USB HID flashes and validating firmware binaries"
+
+[[bin]]
+name = "g3-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+g3-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

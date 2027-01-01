@@ -1,0 +1,12 @@
+[package]
+name = "g3-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust Godox G3 V2.0 USB HID IAP firmware validator and flasher core (iT32 / iT30 Pro)"
+
+[dependencies]
+hidapi.workspace = true
+md-5.workspace = true
+serde.workspace = true
+thiserror.workspace = true
