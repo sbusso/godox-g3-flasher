@@ -1,4 +1,5 @@
 /target
+/dist-release
 .DS_Store
 apps/g3-gui/node_modules
 apps/g3-gui/dist

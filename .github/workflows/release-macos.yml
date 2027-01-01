@@ -1,0 +1,105 @@
+name: Build & Release macOS DMG
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Create a GitHub Release (only applies when run on a tag; otherwise uploads workflow artifact)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-dmg:
+    name: Build Apple Silicon DMG (aarch64-apple-darwin)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/g3-gui/package-lock.json
+
+      - name: Setup Rust toolchain (aarch64-apple-darwin)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        working-directory: apps/g3-gui
+        run: npm ci
+
+      - name: Verify frontend & Rust unit tests
+        run: |
+          npm --prefix apps/g3-gui test
+          cargo test --workspace --locked
+
+      - name: Build native Apple Silicon macOS .app & .dmg
+        working-directory: apps/g3-gui
+        env:
+          CI: "true"
+          # Optional Apple Developer signing & notarization secrets.
+          # When unset, Tauri produces an ad-hoc / unsigned Apple Silicon DMG.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npm run tauri build -- --target aarch64-apple-darwin --bundles app,dmg
+
+      - name: Build native Apple Silicon g3-cli binary
+        run: cargo build --release --locked --target aarch64-apple-darwin -p g3-cli
+
+      - name: Verify native arm64 architecture (zero Rosetta)
+        run: |
+          file target/aarch64-apple-darwin/release/g3-cli
+          file target/aarch64-apple-darwin/release/g3-gui
+          otool -L target/aarch64-apple-darwin/release/g3-gui
+
+      - name: Stage release artifacts & SHA-256 checksums
+        run: |
+          mkdir -p dist-release
+          cp target/aarch64-apple-darwin/release/bundle/dmg/*.dmg dist-release/
+          tar -czf dist-release/g3-cli-aarch64-apple-darwin.tar.gz -C target/aarch64-apple-darwin/release g3-cli
+          (cd dist-release && shasum -a 256 *.dmg *.tar.gz > SHA256SUMS.txt)
+          ls -lh dist-release/
+          cat dist-release/SHA256SUMS.txt
+
+      - name: Upload DMG & CLI build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: godox-g3-flasher-macos-aarch64
+          path: dist-release/*
+          retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-release/* --clobber
+          else
+            gh release create "$TAG" dist-release/* \
+              --title "Godox G3 Flasher $TAG" \
+              --generate-notes
+          fi

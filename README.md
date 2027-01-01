@@ -66,6 +66,13 @@ npm run tauri build
 
 > **Note:** After flashing reaches `100%`, unplug the USB-C cable and power on the flash normally (the G3 HID IAP protocol has no host-initiated reboot command while USB remains attached).
 
+### Releases & CI
+- Push a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or manually trigger **Build & Release macOS DMG** in GitHub Actions to build a native `aarch64-apple-darwin` `.dmg` and `g3-cli` tarball on `macos-15`.
+- If running an unsigned community `.dmg` build on macOS, clear the quarantine attribute after dragging the app into `/Applications`:
+  ```bash
+  xattr -cr "/Applications/Godox G3 Flasher.app"
+  ```
+
 ## Running Tests
 
 ```bash

@@ -121,7 +121,7 @@ describe("Godox G3 Flasher UI", () => {
     cleanup();
   });
 
-  it("shows unplugged upgrade hint and keeps Flash button disabled", async () => {
+  it("shows unplugged upgrade hint, hides idle progress bar, and keeps Flash disabled", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "poll_device") return UNPLUGGED;
       throw new Error(`Unexpected command: ${cmd}`);
@@ -129,15 +129,16 @@ describe("Godox G3 Flasher UI", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("No Flash Detected")).toBeTruthy();
+    expect(await screen.findByText("No flash connected")).toBeTruthy();
     expect(
-      screen.getByText(/Power off flash, hold upgrade button & connect USB-C/i),
+      screen.getByText(/Power off, hold upgrade button, and connect USB-C/i),
     ).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
     const flashBtn = screen.getByRole("button", { name: /Flash Firmware/i });
     expect((flashBtn as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("validates firmware via file picker, toggles Dry Run, runs Dry Run with progress & UI lock, and populates log drawer", async () => {
+  it("validates firmware via picker, toggles Dry Run, runs Dry Run with progress & UI lock, and populates log drawer", async () => {
     const user = userEvent.setup();
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "poll_device") return CONNECTED_IT30PROO;
@@ -154,28 +155,30 @@ describe("Godox G3 Flasher UI", () => {
 
     render(<App />);
 
-    // 1. Live device detected
+    // 1. Live device detected in top hardware strip
     expect(await screen.findByText("Godox iT30 Pro (O)")).toBeTruthy();
-    expect(screen.getByText("G3 V2.0")).toBeTruthy();
+    expect(screen.getByText(/G3 V2\.0 · 0483:572B/)).toBeTruthy();
 
-    // 2. Click dropzone -> native macOS picker -> validation badge appears
-    const dropzone = screen.getByText(/Drop \.bin firmware here/i);
-    await user.click(dropzone);
+    // 2. Click drop well -> native macOS picker -> manifest renders
+    await user.click(screen.getByText(/Choose File…/i));
 
     expect(await screen.findByText("iT30ProO_V1.02.bin")).toBeTruthy();
-    expect(screen.getByText("MD5 Verified · V2.0 Container")).toBeTruthy();
-    expect(screen.getByText("Matched to connected Godox iT30 Pro (O)")).toBeTruthy();
+    expect(screen.getByText("MD5 Verified")).toBeTruthy();
+    expect(screen.getByText("672.0 KB")).toBeTruthy();
 
-    // 3. Toggle Dry Run ON and verify button updates
+    // Contextual primary button names the connected device
+    expect(screen.getByRole("button", { name: /Flash iT30 Pro \(O\)/i })).toBeTruthy();
+
+    // 3. Toggle Dry Run ON and verify button switches cleanly
     const dryRunSwitch = screen.getByRole("switch", { name: /Dry Run/i });
     expect(dryRunSwitch.getAttribute("aria-checked")).toBe("false");
     await user.click(dryRunSwitch);
     expect(dryRunSwitch.getAttribute("aria-checked")).toBe("true");
 
-    const runDryBtn = screen.getByRole("button", { name: /Run Dry Run \(No Write\)/i });
+    const runDryBtn = screen.getByRole("button", { name: /Dry Run on iT30 Pro \(O\)/i });
     expect((runDryBtn as HTMLButtonElement).disabled).toBe(false);
 
-    // 4. Click Run Dry Run -> verifies exact camelCase IPC args & UI lock
+    // 4. Click Dry Run -> verifies exact camelCase IPC args & UI lock
     await user.click(runDryBtn);
 
     await waitFor(() => {
@@ -185,7 +188,6 @@ describe("Godox G3 Flasher UI", () => {
       });
     });
 
-    // UI locked while flashing
     expect((dryRunSwitch as HTMLButtonElement).disabled).toBe(true);
 
     // 5. Simulate Rust backend emitting flash-progress events
@@ -202,7 +204,7 @@ describe("Godox G3 Flasher UI", () => {
       });
     });
 
-    expect(screen.getByText("Writing 336/672")).toBeTruthy();
+    expect(screen.getByText("Write 336/672")).toBeTruthy();
     expect(screen.getByText("55%")).toBeTruthy();
 
     await act(async () => {
@@ -220,10 +222,9 @@ describe("Godox G3 Flasher UI", () => {
 
     expect(screen.getByText("100%")).toBeTruthy();
     expect(screen.getByText(/\[Dry Run\] Passed — iT30ProO verified/i)).toBeTruthy();
-    // UI unlocked after Done
     expect((dryRunSwitch as HTMLButtonElement).disabled).toBe(false);
 
-    // 6. Collapsible Protocol Log drawer is closed by default and opens on click
+    // 6. Collapsible Protocol Log drawer closed by default and opens on click
     const details = document.querySelector("details.log-drawer") as HTMLDetailsElement;
     expect(details.open).toBe(false);
     await user.click(screen.getByText("Protocol Log"));
@@ -258,7 +259,6 @@ describe("Godox G3 Flasher UI", () => {
     render(<App />);
     expect(await screen.findByText("Godox iT30 Pro (O)")).toBeTruthy();
 
-    // Simulate Finder drag-and-drop
     await act(async () => {
       for (const h of dragDropHandlers) {
         h({ payload: { type: "drop", paths: ["/tmp/iT32_V1.18.bin"] } });

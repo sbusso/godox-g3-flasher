@@ -32,11 +32,10 @@ function formatBytes(bytes: number): string {
 }
 
 function formatTimestamp(): string {
-  const d = new Date();
-  return d.toTimeString().slice(0, 8);
+  return new Date().toTimeString().slice(0, 8);
 }
 
-function stageStepIndex(stage: FlashStage | null): number {
+function stageIndex(stage: FlashStage): number {
   switch (stage) {
     case "probing":
     case "erasing":
@@ -46,7 +45,7 @@ function stageStepIndex(stage: FlashStage | null): number {
     case "rebooting":
     case "done":
       return 2;
-    default:
+    case "error":
       return -1;
   }
 }
@@ -112,7 +111,6 @@ export default function App() {
       if (!active) return;
       setDevice(snap);
 
-      // Re-evaluate firmware compatibility whenever device connection/identity changes
       const sig = `${snap.connected}:${snap.is_v2}:${snap.device_id}:${snap.path}`;
       if (sig !== lastDeviceSigRef.current) {
         lastDeviceSigRef.current = sig;
@@ -238,7 +236,6 @@ export default function App() {
     };
   }, [appendLog]);
 
-  // Auto-scroll protocol log drawer
   useEffect(() => {
     logEndRef.current?.scrollIntoView({ block: "end" });
   }, [logs]);
@@ -283,7 +280,7 @@ export default function App() {
       bytes_confirmed: 0,
       bytes_total: firmware.summary.payload_size,
       percent: 2,
-      message: dryRun ? "Starting dry run..." : "Starting G3 V2.0 handshake...",
+      message: dryRun ? "Probing hardware (dry run)…" : "Verifying G3 V2.0 handshake…",
       log_line: null,
     });
 
@@ -327,144 +324,138 @@ export default function App() {
     firmware !== null &&
     firmware.compatibility === "compatible";
 
-  const activeStep = stageStepIndex(progress?.stage ?? null);
+  const shortModel = device.display_model.replace(/^Godox\s+/i, "") || device.device_id;
   const progressFraction = Math.min(1, Math.max(0, (progress?.percent ?? 0) / 100));
+  const currentStep = progress ? stageIndex(progress.stage) : -1;
 
-  const buttonLabel = (() => {
+  const ledColor = isFlashing
+    ? "var(--led-warn)"
+    : device.connected && device.is_v2
+      ? "var(--led-ok)"
+      : device.error
+        ? "var(--led-err)"
+        : "var(--ink-tertiary)";
+
+  const primaryLabel = (() => {
     if (isFlashing) {
       if (progress?.stage === "erasing") return dryRun ? "Simulating Erase…" : "Erasing Flash…";
       if (progress?.stage === "writing") {
         return dryRun
-          ? `Validating ${progress.block_current}/${progress.block_total}…`
-          : `Writing ${progress.block_current}/${progress.block_total}…`;
+          ? `Checking ${progress.block_current} / ${progress.block_total}…`
+          : `Writing ${progress.block_current} / ${progress.block_total}…`;
       }
-      if (progress?.stage === "rebooting") return dryRun ? "Finishing Dry Run…" : "Rebooting…";
-      return "Probing Device…";
+      if (progress?.stage === "rebooting") return dryRun ? "Finishing Dry Run…" : "Finalizing…";
+      return "Probing…";
     }
-    return dryRun ? "Run Dry Run (No Write)" : "Flash Firmware";
+    if (dryRun) {
+      return canFlash ? `Dry Run on ${shortModel}` : "Run Dry Run";
+    }
+    return canFlash ? `Flash ${shortModel}` : "Flash Firmware";
   })();
+
+  const hasCompatibilityWarning =
+    firmware !== null &&
+    (firmware.compatibility === "mismatch" || firmware.compatibility === "unsupported_device");
 
   return (
     <div className="flex h-full flex-col">
-      {/* Native macOS Overlay titlebar drag strip */}
+      {/* Native macOS Overlay Titlebar */}
       <header
         data-tauri-drag-region
-        className="flex h-[34px] shrink-0 items-center justify-center px-20"
+        className="flex h-[38px] shrink-0 items-center justify-center px-20"
       >
         <span
           data-tauri-drag-region
-          className="text-[12.5px] font-medium tracking-[-0.01em]"
-          style={{ color: "var(--text-secondary)" }}
+          className="text-[12.5px] font-semibold tracking-[-0.015em]"
+          style={{ color: "var(--ink-secondary)" }}
         >
           Godox G3 Flasher
         </span>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-5 pb-3.5 pt-0.5">
-        {/* 1. Live USB HID Device Status Card */}
-        <section
-          aria-label="Connected flash status"
-          className="mac-card flex shrink-0 items-center gap-3 rounded-xl px-3.5 py-2.5"
-        >
-          <span
-            className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center"
-            aria-hidden="true"
-          >
+      {/* Hardware Connection Strip — hairline bounded, zero nested card box */}
+      <section
+        aria-label="Connected flash status"
+        className="flex shrink-0 items-center gap-3 border-y px-5 py-3"
+        style={{
+          backgroundColor: "var(--bg-elevated)",
+          borderColor: "var(--hairline)",
+        }}
+      >
+        <span
+          className="status-led"
+          aria-hidden="true"
+          style={{
+            backgroundColor: ledColor,
+            boxShadow:
+              device.connected && device.is_v2 && !isFlashing
+                ? "0 0 0 3px color-mix(in srgb, var(--led-ok) 18%, transparent)"
+                : undefined,
+          }}
+        />
+
+        {device.connected ? (
+          <div className="flex min-w-0 flex-1 items-baseline justify-between gap-3">
+            <div className="min-w-0">
+              <p className="truncate text-[13.5px] font-semibold tracking-[-0.015em]">
+                {device.display_model}
+              </p>
+              {device.error && (
+                <p className="mt-0.5 truncate text-[11px]" style={{ color: "var(--led-err)" }}>
+                  {device.error}
+                </p>
+              )}
+            </div>
             <span
-              className="h-2.5 w-2.5 rounded-full"
-              style={{
-                backgroundColor: isFlashing
-                  ? "var(--warn)"
-                  : device.connected && device.is_v2
-                    ? "var(--ok)"
-                    : device.error
-                      ? "var(--err)"
-                      : "var(--text-tertiary)",
-              }}
-            />
-          </span>
+              className="mono shrink-0 text-[11px]"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              {device.is_v2 ? "G3 V2.0" : "Legacy"} · {device.vid_pid}
+            </span>
+          </div>
+        ) : (
+          <div className="min-w-0 flex-1">
+            <p className="text-[13px] font-medium tracking-[-0.01em]">No flash connected</p>
+            <p className="mt-0.5 truncate text-[11.5px]" style={{ color: "var(--ink-secondary)" }}>
+              Power off, hold upgrade button, and connect USB-C
+            </p>
+          </div>
+        )}
+      </section>
 
-          {device.connected ? (
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-[13.5px] font-semibold tracking-[-0.01em]">
-                  {device.display_model}
-                </span>
-                <span
-                  className="shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-medium"
-                  style={{
-                    backgroundColor: device.is_v2 ? "var(--ok-bg)" : "var(--warn-bg)",
-                    color: device.is_v2 ? "var(--ok)" : "var(--warn)",
-                  }}
-                >
-                  {device.is_v2 ? "G3 V2.0" : "Legacy"}
-                </span>
-              </div>
-              <p
-                className="mt-0.5 truncate font-mono text-[11px]"
-                style={{ color: device.error ? "var(--err)" : "var(--text-secondary)" }}
-              >
-                {device.error
-                  ? device.error
-                  : `${device.device_id || device.product} · USB ${device.vid_pid}`}
-              </p>
-            </div>
-          ) : (
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[12.5px] font-medium">No Flash Detected</p>
-              <p
-                className="mt-0.5 truncate text-[11.5px]"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                Power off flash, hold upgrade button &amp; connect USB-C
-              </p>
-            </div>
-          )}
-        </section>
-
-        {/* 2. Drag-and-Drop Firmware Dropzone + Validation Badge */}
-        <section aria-label="Firmware selection" className="flex flex-col">
-          <div
-            role="button"
-            tabIndex={isFlashing ? -1 : 0}
-            data-locked={isFlashing ? "true" : "false"}
-            onClick={handleBrowse}
-            onKeyDown={(e) => {
-              if (!isFlashing && (e.key === "Enter" || e.key === " ")) {
-                e.preventDefault();
-                void handleBrowse();
-              }
-            }}
-            className="dropzone-idle pressable relative flex min-h-[118px] flex-col justify-center rounded-xl border border-dashed px-4 py-2.5 text-left outline-none focus-visible:ring-2"
-            style={{
-              backgroundColor: isDragOver ? "var(--accent-soft)" : "var(--bg-surface)",
-              borderColor: isDragOver
-                ? "var(--accent)"
-                : firmwareError
-                  ? "var(--err)"
-                  : firmware?.compatibility === "mismatch"
-                    ? "var(--warn)"
-                    : "var(--border-strong)",
-              opacity: isFlashing ? 0.65 : 1,
-              cursor: isFlashing ? "not-allowed" : "pointer",
-            }}
-          >
+      {/* Main Workspace */}
+      <main className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-5 py-4">
+        <div className="flex flex-col gap-3.5">
+          {/* Firmware Drop Well / Manifest */}
+          <section aria-label="Firmware selection">
             {firmware ? (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-start justify-between gap-2">
+              <div
+                onClick={handleBrowse}
+                role="button"
+                tabIndex={isFlashing ? -1 : 0}
+                onKeyDown={(e) => {
+                  if (!isFlashing && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    void handleBrowse();
+                  }
+                }}
+                className="rounded-lg border transition-colors"
+                style={{
+                  backgroundColor: isDragOver ? "var(--accent-wash)" : "var(--bg-elevated)",
+                  borderColor: isDragOver
+                    ? "var(--accent)"
+                    : hasCompatibilityWarning
+                      ? "var(--led-err)"
+                      : "var(--hairline)",
+                  opacity: isFlashing ? 0.65 : 1,
+                  cursor: isFlashing ? "not-allowed" : "pointer",
+                }}
+              >
+                {/* File header */}
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                   <div className="min-w-0">
-                    <p className="truncate text-[13.5px] font-semibold tracking-[-0.01em]">
+                    <p className="truncate text-[13px] font-semibold tracking-[-0.01em]">
                       {firmware.summary.filename}
-                    </p>
-                    <p
-                      className="mt-0.5 font-mono text-[11px] tabular-nums"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      {formatBytes(firmware.summary.payload_size)} · {firmware.summary.block_count}{" "}
-                      blocks
-                      {firmware.summary.footer_size > 0
-                        ? ` · ${firmware.summary.footer_size} B footer`
-                        : ""}
                     </p>
                   </div>
                   {!isFlashing && (
@@ -472,346 +463,387 @@ export default function App() {
                       type="button"
                       onClick={handleClearFirmware}
                       aria-label="Clear selected firmware"
-                      className="pressable rounded-md px-1.5 py-0.5 text-[11px] font-medium"
-                      style={{
-                        backgroundColor: "var(--bg-subtle)",
-                        color: "var(--text-secondary)",
-                      }}
+                      className="tactile shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium"
+                      style={{ color: "var(--ink-secondary)" }}
                     >
                       Clear
                     </button>
                   )}
                 </div>
 
-                {/* Validation Badge */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
-                    style={{
-                      backgroundColor: "var(--ok-bg)",
-                      color: "var(--ok)",
-                    }}
-                  >
-                    <svg className="h-3 w-3" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M3.5 8.5L6.5 11.5L12.5 4.5"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    {firmware.summary.md5_verified
-                      ? "MD5 Verified · V2.0 Container"
-                      : "Valid Raw G3 Binary"}
-                  </span>
-
-                  <span
-                    className="rounded-md px-1.5 py-0.5 font-mono text-[10.5px]"
-                    style={{
-                      backgroundColor: "var(--bg-subtle)",
-                      color: "var(--text-secondary)",
-                    }}
-                  >
-                    {firmware.summary.model_hint}
-                  </span>
-                </div>
-
+                {/* Spec Grid */}
                 <div
-                  className="flex items-center justify-between gap-2 text-[11px]"
-                  style={{ color: "var(--text-tertiary)" }}
+                  className="grid grid-cols-3 border-t px-3.5 py-2.5"
+                  style={{ borderColor: "var(--hairline)" }}
                 >
-                  <span className="truncate font-mono select-text">
-                    MD5 {firmware.summary.md5_hex}
+                  <div>
+                    <p
+                      className="text-[10px] font-medium tracking-[0.04em] uppercase"
+                      style={{ color: "var(--ink-tertiary)" }}
+                    >
+                      Integrity
+                    </p>
+                    <p className="mt-0.5 flex items-center gap-1.5 text-[12px] font-medium">
+                      <span
+                        className="inline-block h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: "var(--led-ok)" }}
+                        aria-hidden="true"
+                      />
+                      <span>{firmware.summary.md5_verified ? "MD5 Verified" : "Raw Binary"}</span>
+                    </p>
+                  </div>
+
+                  <div>
+                    <p
+                      className="text-[10px] font-medium tracking-[0.04em] uppercase"
+                      style={{ color: "var(--ink-tertiary)" }}
+                    >
+                      Payload
+                    </p>
+                    <p className="mono mt-0.5 text-[12px] font-medium">
+                      {formatBytes(firmware.summary.payload_size)}
+                    </p>
+                  </div>
+
+                  <div>
+                    <p
+                      className="text-[10px] font-medium tracking-[0.04em] uppercase"
+                      style={{ color: "var(--ink-tertiary)" }}
+                    >
+                      Target
+                    </p>
+                    <p
+                      className="mono mt-0.5 truncate text-[12px] font-medium"
+                      style={{
+                        color: hasCompatibilityWarning
+                          ? "var(--led-err)"
+                          : firmware.compatibility === "compatible"
+                            ? "var(--led-ok)"
+                            : "var(--ink-primary)",
+                      }}
+                    >
+                      {firmware.summary.model_hint}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Checksum / Footer line */}
+                <div
+                  className="flex items-center justify-between gap-2 border-t px-3.5 py-2 text-[11px]"
+                  style={{ borderColor: "var(--hairline)", color: "var(--ink-tertiary)" }}
+                >
+                  <span className="mono truncate select-text">
+                    MD5 {firmware.summary.md5_hex.slice(0, 16)}…
+                  </span>
+                  <span className="mono shrink-0">
+                    {firmware.summary.block_count} blocks
+                    {firmware.summary.footer_size > 0
+                      ? ` · ${firmware.summary.footer_size}B trailer`
+                      : ""}
                   </span>
                 </div>
 
-                {firmware.compatibility_message && (
-                  <p
-                    className="rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium"
+                {/* Surface compatibility message ONLY on mismatch / unsupported */}
+                {hasCompatibilityWarning && firmware.compatibility_message && (
+                  <div
+                    className="border-t px-3.5 py-2 text-[11.5px] font-medium"
                     style={{
-                      backgroundColor:
-                        firmware.compatibility === "compatible"
-                          ? "var(--ok-bg)"
-                          : firmware.compatibility === "mismatch"
-                            ? "var(--err-bg)"
-                            : "var(--warn-bg)",
-                      color:
-                        firmware.compatibility === "compatible"
-                          ? "var(--ok)"
-                          : firmware.compatibility === "mismatch"
-                            ? "var(--err)"
-                            : "var(--warn)",
+                      borderColor: "var(--hairline)",
+                      backgroundColor: "var(--err-wash)",
+                      color: "var(--led-err)",
                     }}
                   >
                     {firmware.compatibility_message}
-                  </p>
+                  </div>
                 )}
               </div>
             ) : (
-              <div className="flex flex-col items-center justify-center py-2 text-center">
-                <div
-                  className="mb-2 flex h-9 w-9 items-center justify-center rounded-xl"
-                  style={{
-                    backgroundColor: firmwareError ? "var(--err-bg)" : "var(--bg-subtle)",
-                    color: firmwareError ? "var(--err)" : "var(--text-secondary)",
-                  }}
-                >
-                  <svg className="h-4.5 w-4.5" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <path
-                      d="M10 3.5V12.5M10 3.5L6.5 7M10 3.5L13.5 7M4 13.5V15C4 15.83 4.67 16.5 5.5 16.5H14.5C15.33 16.5 16 15.83 16 15V13.5"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </div>
-                <p className="text-[13px] font-medium">
-                  {isDragOver ? "Release to load firmware" : "Drop .bin firmware here"}
+              <div
+                role="button"
+                tabIndex={isFlashing ? -1 : 0}
+                data-locked={isFlashing ? "true" : "false"}
+                onClick={handleBrowse}
+                onKeyDown={(e) => {
+                  if (!isFlashing && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    void handleBrowse();
+                  }
+                }}
+                className="drop-well tactile flex min-h-[156px] flex-col items-center justify-center rounded-lg border border-dashed px-5 py-5 text-center outline-none focus-visible:ring-2"
+                style={{
+                  backgroundColor: isDragOver ? "var(--accent-wash)" : "var(--bg-well)",
+                  borderColor: isDragOver
+                    ? "var(--accent)"
+                    : firmwareError
+                      ? "var(--led-err)"
+                      : "var(--hairline-strong)",
+                  cursor: isFlashing ? "not-allowed" : "pointer",
+                }}
+              >
+                <p className="text-[13.5px] font-medium tracking-[-0.01em]">
+                  {isDragOver ? "Release to inspect firmware" : "Drop a .bin firmware file here"}
                 </p>
-                <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                  or click to choose · iT32 &amp; iT30 Pro (≤ 1 MB)
+                <p className="mt-1 text-[11.5px]" style={{ color: "var(--ink-secondary)" }}>
+                  Godox iT32 or iT30 Pro · max 1 MB
                 </p>
+
+                <span className="mac-btn-secondary mt-3.5 inline-flex h-7 items-center rounded-md px-3 text-[12px] font-medium">
+                  Choose File…
+                </span>
+
                 {firmwareError && (
                   <p
-                    className="mt-2 max-w-full rounded-lg px-2.5 py-1 text-[11px] font-medium"
-                    style={{ backgroundColor: "var(--err-bg)", color: "var(--err)" }}
+                    className="mt-3 max-w-full rounded px-2.5 py-1 text-[11.5px] font-medium"
+                    style={{ backgroundColor: "var(--err-wash)", color: "var(--led-err)" }}
                   >
                     {firmwareError}
                   </p>
                 )}
               </div>
             )}
-          </div>
-        </section>
+          </section>
 
-        {/* 3. Smooth Stage Progress Card */}
-        <section
-          aria-label="Flashing progress"
-          className="mac-card flex shrink-0 flex-col gap-1.5 rounded-xl px-3.5 py-2.5"
-        >
-          <div className="flex items-center justify-between text-[11.5px]">
-            <div className="flex items-center gap-1.5 font-medium">
-              {["Erasing", "Writing", "Rebooting"].map((label, idx) => {
-                const isActive = activeStep === idx && progress?.stage !== "done";
-                const isComplete =
-                  progress?.stage === "done" || (activeStep > idx && progress?.stage !== "error");
-                return (
-                  <span key={label} className="inline-flex items-center gap-1.5">
-                    {idx > 0 && (
-                      <span style={{ color: "var(--text-tertiary)" }} aria-hidden="true">
-                        →
-                      </span>
-                    )}
-                    <span
-                      style={{
-                        color:
-                          progress?.stage === "error" && isActive
-                            ? "var(--err)"
-                            : isActive
-                              ? "var(--accent)"
-                              : isComplete
-                                ? "var(--ok)"
-                                : "var(--text-tertiary)",
-                      }}
-                    >
-                      {label === "Writing" &&
-                      progress &&
-                      (progress.stage === "writing" || progress.block_current > 0)
-                        ? `Writing ${progress.block_current}/${progress.block_total}`
-                        : label}
-                    </span>
-                  </span>
-                );
-              })}
-            </div>
-            <span
-              className="font-mono text-[11px] font-medium tabular-nums"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              {progress ? `${Math.round(progress.percent)}%` : "Idle"}
-            </span>
-          </div>
-
-          <div
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(progress?.percent ?? 0)}
-            className="h-1.5 w-full overflow-hidden rounded-full"
-            style={{ backgroundColor: "var(--bg-subtle)" }}
-          >
-            <div
-              className="progress-fill h-full w-full rounded-full"
+          {/* Precision Progress Readout — appears cleanly when active, done, or errored */}
+          {progress && (
+            <section
+              aria-label="Flashing progress"
+              className="flex flex-col gap-2 rounded-lg border px-3.5 py-3"
               style={{
-                transform: `scaleX(${progressFraction})`,
-                backgroundColor:
-                  progress?.stage === "error"
-                    ? "var(--err)"
-                    : progress?.stage === "done"
-                      ? "var(--ok)"
-                      : "var(--accent)",
-              }}
-            />
-          </div>
-
-          <p
-            className="truncate text-[11.5px]"
-            style={{
-              color:
-                progress?.stage === "error"
-                  ? "var(--err)"
-                  : progress?.stage === "done"
-                    ? "var(--ok)"
-                    : "var(--text-secondary)",
-            }}
-          >
-            {progress
-              ? progress.message
-              : isFlashing
-                ? "Do not disconnect USB-C during flashing"
-                : "Ready to flash when device and firmware match"}
-          </p>
-        </section>
-
-        {/* 4. Dry Run Toggle + Primary Flash Action */}
-        <section className="flex shrink-0 flex-col gap-2">
-          <div className="flex items-center justify-between px-0.5">
-            <span
-              id="dry-run-label"
-              className="flex cursor-pointer flex-col"
-              onClick={() => {
-                if (!isFlashing) setDryRun((v) => !v);
+                backgroundColor: "var(--bg-elevated)",
+                borderColor:
+                  progress.stage === "error" ? "var(--led-err)" : "var(--hairline)",
               }}
             >
-              <span className="text-[12.5px] font-medium">Dry Run</span>
-              <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                Probe hardware &amp; verify framing without erasing flash
+              <div className="flex items-center justify-between text-[11.5px]">
+                <div className="flex items-center gap-1.5 font-medium">
+                  {["Erase", "Write", "Done"].map((label, idx) => {
+                    const active = currentStep === idx && progress.stage !== "done";
+                    const complete =
+                      progress.stage === "done" || (currentStep > idx && progress.stage !== "error");
+                    return (
+                      <span key={label} className="inline-flex items-center gap-1.5">
+                        {idx > 0 && (
+                          <span style={{ color: "var(--ink-tertiary)" }} aria-hidden="true">
+                            /
+                          </span>
+                        )}
+                        <span
+                          className={label === "Write" ? "mono" : undefined}
+                          style={{
+                            color:
+                              progress.stage === "error" && active
+                                ? "var(--led-err)"
+                                : active
+                                  ? "var(--ink-primary)"
+                                  : complete
+                                    ? "var(--led-ok)"
+                                    : "var(--ink-tertiary)",
+                          }}
+                        >
+                          {label === "Write" &&
+                          (progress.stage === "writing" || progress.block_current > 0)
+                            ? `Write ${progress.block_current}/${progress.block_total}`
+                            : label}
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+                <span
+                  className="mono text-[11.5px] font-medium"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  {Math.round(progress.percent)}%
+                </span>
+              </div>
+
+              <div
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(progress.percent)}
+                className="h-[3px] w-full overflow-hidden rounded-full"
+                style={{ backgroundColor: "var(--bg-control)" }}
+              >
+                <div
+                  className="progress-bar-fill h-full w-full rounded-full"
+                  style={{
+                    transform: `scaleX(${progressFraction})`,
+                    backgroundColor:
+                      progress.stage === "error"
+                        ? "var(--led-err)"
+                        : progress.stage === "done"
+                          ? "var(--led-ok)"
+                          : "var(--accent)",
+                  }}
+                />
+              </div>
+
+              <p
+                className="text-[11.5px] leading-snug"
+                style={{
+                  color:
+                    progress.stage === "error"
+                      ? "var(--led-err)"
+                      : progress.stage === "done"
+                        ? "var(--led-ok)"
+                        : "var(--ink-secondary)",
+                }}
+              >
+                {progress.message}
+              </p>
+            </section>
+          )}
+        </div>
+
+        {/* Controls + Collapsible Protocol Log */}
+        <div className="mt-4 flex flex-col gap-3">
+          {/* Action Block */}
+          <section className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between">
+              <span
+                id="dry-run-label"
+                className="flex cursor-pointer items-baseline gap-2"
+                onClick={() => {
+                  if (!isFlashing) setDryRun((v) => !v);
+                }}
+              >
+                <span className="text-[12.5px] font-medium">Dry Run</span>
+                <span className="text-[11px]" style={{ color: "var(--ink-tertiary)" }}>
+                  Verify without erasing
+                </span>
               </span>
-            </span>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={dryRun}
+                aria-labelledby="dry-run-label"
+                disabled={isFlashing}
+                onClick={() => setDryRun((v) => !v)}
+                className="relative inline-flex h-[18px] w-[32px] shrink-0 cursor-pointer items-center rounded-full border p-[2px] disabled:cursor-not-allowed disabled:opacity-45"
+                style={{
+                  backgroundColor: dryRun ? "var(--accent)" : "var(--bg-control)",
+                  borderColor: dryRun ? "transparent" : "var(--hairline-strong)",
+                  transition:
+                    "background-color 160ms var(--ease-out), border-color 160ms var(--ease-out)",
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none block h-[12px] w-[12px] rounded-full bg-white shadow-xs"
+                  style={{
+                    transform: dryRun ? "translateX(14px)" : "translateX(0px)",
+                    transition: "transform 160ms var(--ease-out)",
+                  }}
+                />
+              </button>
+            </div>
+
             <button
               type="button"
-              role="switch"
-              aria-checked={dryRun}
-              aria-labelledby="dry-run-label"
-              disabled={isFlashing}
-              onClick={() => setDryRun((v) => !v)}
-              className="relative inline-flex h-[20px] w-[34px] shrink-0 cursor-pointer items-center rounded-full border p-[2px] disabled:cursor-not-allowed disabled:opacity-45"
-              style={{
-                backgroundColor: dryRun ? "var(--accent)" : "var(--bg-subtle)",
-                borderColor: dryRun ? "transparent" : "var(--border-strong)",
-                transition: "background-color 180ms var(--ease-out), border-color 180ms var(--ease-out)",
-              }}
+              disabled={!canFlash}
+              onClick={handleFlash}
+              className={`tactile flex h-9 w-full items-center justify-center gap-2 rounded-lg text-[13px] font-medium tracking-[-0.01em] disabled:cursor-not-allowed disabled:opacity-40 ${
+                dryRun ? "mac-btn-secondary" : "mac-btn-primary"
+              }`}
             >
-              <span
-                aria-hidden="true"
-                className="pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-xs"
-                style={{
-                  transform: dryRun ? "translateX(14px)" : "translateX(0px)",
-                  transition: "transform 180ms var(--ease-out)",
-                }}
-              />
+              {isFlashing && (
+                <svg
+                  className="spinner h-3.5 w-3.5"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="6"
+                    stroke="currentColor"
+                    strokeOpacity="0.28"
+                    strokeWidth="2"
+                  />
+                  <path
+                    d="M14 8a6 6 0 0 0-6-6"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              )}
+              <span>{primaryLabel}</span>
             </button>
-          </div>
+          </section>
 
-          <button
-            type="button"
-            disabled={!canFlash}
-            onClick={handleFlash}
-            className="pressable primary-btn flex h-10 w-full items-center justify-center gap-2 rounded-xl text-[13.5px] font-semibold tracking-[-0.01em] disabled:cursor-not-allowed disabled:opacity-40"
+          {/* Collapsible Raw Protocol Log (closed by default, hairline separated) */}
+          <details
+            className="log-drawer border-t pt-2.5"
+            style={{ borderColor: "var(--hairline)" }}
           >
-            {isFlashing && (
+            <summary
+              className="text-[11.5px] font-medium"
+              style={{ color: "var(--ink-secondary)" }}
+            >
               <svg
-                className="spinner h-4 w-4"
+                className="chevron h-3 w-3 shrink-0"
                 viewBox="0 0 16 16"
                 fill="none"
                 aria-hidden="true"
               >
-                <circle
-                  cx="8"
-                  cy="8"
-                  r="6"
-                  stroke="currentColor"
-                  strokeOpacity="0.28"
-                  strokeWidth="2"
-                />
                 <path
-                  d="M14 8a6 6 0 0 0-6-6"
+                  d="M4 6L8 10L12 6"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.6"
                   strokeLinecap="round"
+                  strokeLinejoin="round"
                 />
               </svg>
-            )}
-            <span>{buttonLabel}</span>
-          </button>
-        </section>
+              <span>Protocol Log</span>
+              <span className="mono ml-auto text-[10.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                {logs.length}
+              </span>
+            </summary>
 
-        {/* 5. Collapsible Raw Protocol Log Drawer (closed by default) */}
-        <details className="log-drawer mac-card mt-auto rounded-xl px-3 py-2">
-          <summary className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
-            <svg
-              className="chevron h-3.5 w-3.5 shrink-0"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M4 6L8 10L12 6"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span>Protocol Log</span>
-            <span
-              className="ml-auto rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums"
-              style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-tertiary)" }}
-            >
-              {logs.length}
-            </span>
-          </summary>
-
-          <div className="mt-2 flex flex-col gap-1.5">
-            <div className="log-scroll h-[72px] overflow-y-auto rounded-lg px-2.5 py-1.5 font-mono text-[10.5px] leading-[1.45]">
-              {logs.length === 0 ? (
-                <span style={{ color: "var(--text-tertiary)" }}>
-                  No protocol events recorded yet.
-                </span>
-              ) : (
-                logs.map((line, i) => (
-                  <div key={i} className="break-all" style={{ color: "var(--text-secondary)" }}>
-                    {line}
-                  </div>
-                ))
-              )}
-              <div ref={logEndRef} />
-            </div>
-
-            {logs.length > 0 && (
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setLogs([])}
-                  className="pressable text-[10.5px] font-medium"
-                  style={{ color: "var(--text-tertiary)" }}
-                >
-                  Clear
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyLogs}
-                  className="pressable text-[10.5px] font-medium"
-                  style={{ color: "var(--accent)" }}
-                >
-                  {copiedLogs ? "Copied" : "Copy Log"}
-                </button>
+            <div className="mt-2 flex flex-col gap-1.5">
+              <div
+                className="log-console mono h-[84px] overflow-y-auto rounded-md border px-2.5 py-1.5 text-[10.5px] leading-[1.45]"
+                style={{ borderColor: "var(--hairline)" }}
+              >
+                {logs.length === 0 ? (
+                  <span style={{ color: "var(--ink-tertiary)" }}>No protocol events yet.</span>
+                ) : (
+                  logs.map((line, i) => (
+                    <div key={i} className="break-all" style={{ color: "var(--ink-secondary)" }}>
+                      {line}
+                    </div>
+                  ))
+                )}
+                <div ref={logEndRef} />
               </div>
-            )}
-          </div>
-        </details>
+
+              {logs.length > 0 && (
+                <div className="flex justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setLogs([])}
+                    className="tactile text-[11px] font-medium"
+                    style={{ color: "var(--ink-tertiary)" }}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyLogs}
+                    className="tactile text-[11px] font-medium"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    {copiedLogs ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </details>
+        </div>
       </main>
     </div>
   );
